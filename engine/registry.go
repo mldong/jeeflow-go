@@ -1,6 +1,9 @@
 package engine
 
-import "github.com/mldong/jeeflow-go/model"
+import (
+	"github.com/mldong/jeeflow-go/model"
+	"github.com/mldong/jeeflow-go/spi"
+)
 
 // ─── Handler Registry（对标 Spring IoC 容器）─────────────────────────────────
 
@@ -42,9 +45,11 @@ type ICustomHandler interface {
 
 // HandlerRegistry 处理器注册表——按名称注册/解析
 type HandlerRegistry struct {
-	assignments map[string]IAssignmentHandler
-	decisions   map[string]IDecisionHandler
-	customs     map[string]ICustomHandler
+	assignments      map[string]IAssignmentHandler
+	decisions        map[string]IDecisionHandler
+	customs          map[string]ICustomHandler
+	candidates       map[string]CandidateContextHandler
+	globalCandidates []CandidateContextHandler
 }
 
 func NewHandlerRegistry() *HandlerRegistry {
@@ -52,6 +57,7 @@ func NewHandlerRegistry() *HandlerRegistry {
 		assignments: make(map[string]IAssignmentHandler),
 		decisions:   make(map[string]IDecisionHandler),
 		customs:     make(map[string]ICustomHandler),
+		candidates:  make(map[string]CandidateContextHandler),
 	}
 }
 
@@ -104,6 +110,64 @@ func (r *HandlerRegistry) ResolveCustom(name string) ICustomHandler {
 		return nil
 	}
 	return r.customs[name]
+}
+
+// RegisterCandidate 注册节点候选处理器。旧 Handle(node) 与带上下文的
+// HandleWithContext(node, execution) 两种实现均可直接注册。
+func (r *HandlerRegistry) RegisterCandidate(name string, handler interface{}) {
+	if r == nil || name == "" || handler == nil {
+		return
+	}
+	adapted := adaptCandidateHandler(handler)
+	if adapted == nil {
+		return
+	}
+	if r.candidates == nil {
+		r.candidates = make(map[string]CandidateContextHandler)
+	}
+	r.candidates[name] = adapted
+}
+
+// RegisterGlobalCandidate 注册对所有目标节点生效的候选处理器（对应 Java ServiceContext 全局实例）。
+func (r *HandlerRegistry) RegisterGlobalCandidate(handler interface{}) {
+	if r == nil || handler == nil {
+		return
+	}
+	adapted := adaptCandidateHandler(handler)
+	if adapted == nil {
+		return
+	}
+	r.globalCandidates = append(r.globalCandidates, adapted)
+}
+
+// ResolveCandidate 按流程定义中的 candidateHandler 原名解析处理器。
+func (r *HandlerRegistry) ResolveCandidate(name string) CandidateContextHandler {
+	if r == nil || name == "" || r.candidates == nil {
+		return nil
+	}
+	return r.candidates[name]
+}
+
+// ResolveCandidates 按「全局实例 → 节点指定处理类 → 默认静态来源」合并候选。
+func (r *HandlerRegistry) ResolveCandidates(node *model.FlowNode, execution *CandidateExecutionContext, fallback CandidateHandler) []string {
+	if r == nil {
+		return nil
+	}
+	var result []string
+	for _, handler := range r.globalCandidates {
+		if handler != nil {
+			result = append(result, handler.HandleWithContext(node, execution)...)
+		}
+	}
+	if name := candidateHandlerName(node); name != "" {
+		if handler := r.ResolveCandidate(name); handler != nil {
+			result = append(result, handler.HandleWithContext(node, execution)...)
+		}
+	}
+	if fallback != nil {
+		result = append(result, fallback.Handle(node)...)
+	}
+	return spi.NormalizeActors(result...)
 }
 
 // ─── 集成到 Extensions ────────────────────────────────────────────────────────

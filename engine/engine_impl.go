@@ -1541,6 +1541,22 @@ func (e *EngineImpl) resolveActors(node *model.FlowNode, inst *model.ProcessInst
 	if v, ok := vars[KeyNextNodeOperator]; ok {
 		return valueToActors(v, true)
 	}
+	// 2/3. 固定 assignee 与 assignmentHandler 的默认解析抽成纯函数，供建单与
+	// SameAsAssigneeCandidateHandler 共用；候选人页只走这里，不读取 tf_nextNodeOperator。
+	var legacy AssignmentHandler
+	if e.ext != nil {
+		legacy = e.ext.AssignmentHandler
+	}
+	return resolveDefaultActors(node, inst, operator, vars, e.registry, legacy)
+}
+
+// resolveDefaultActors 是任务创建与候选人页共用的默认参与者解析：
+// assignee 优先，解析为空时才回落到 assignmentHandler。
+func resolveDefaultActors(node *model.FlowNode, inst *model.ProcessInstance, operator string,
+	vars map[string]interface{}, registry *HandlerRegistry, legacy AssignmentHandler) []string {
+	if node == nil || inst == nil {
+		return nil
+	}
 	// 2. 固定指派 assignee——token 即变量 key，能替换就换，换不了就是字面量（v1.0.1 对齐 boot3 args.get(token, token)）
 	var actors []string
 	if v, ok := node.Properties["assignee"].(string); ok && v != "" {
@@ -1570,18 +1586,18 @@ func (e *EngineImpl) resolveActors(node *model.FlowNode, inst *model.ProcessInst
 	//    与 java／php／python／rust／csharp／moon 六栈相反（那六栈动态指派最先、handler 兜底）。
 	//    现按 java 序重排，handler 仍是"节点没配 assignee 时的扩展点"，老流只要没同时配就行为不变。
 	// 3a. Registry 按名称解析（推荐，对标 Spring IoC）
-	if e.registry != nil {
+	if registry != nil {
 		handlerName, _ := node.Properties["assignmentHandler"].(string)
 		if handlerName != "" {
-			if h := e.registry.ResolveAssignment(handlerName); h != nil {
+			if h := registry.ResolveAssignment(handlerName); h != nil {
 				return h.Assign(node, inst, operator)
 			}
 		}
 	}
 	// 3b. Extensions 兼容模式（旧 API）
-	if e.ext != nil && e.ext.AssignmentHandler != nil {
+	if legacy != nil {
 		handlerName, _ := node.Properties["assignmentHandler"].(string)
-		if actors := e.ext.AssignmentHandler(handlerName, node, inst); len(actors) > 0 {
+		if actors := legacy(handlerName, node, inst); len(actors) > 0 {
 			return actors
 		}
 	}

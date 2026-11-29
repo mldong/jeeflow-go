@@ -110,11 +110,11 @@ type HandlerRegistry struct {
 	handlers map[string][]HandlerMeta
 }
 
-// NewHandlerRegistry 构造注册中心（构造即内置通用 AssignmentHandler 元数据：
-// v1.6.0 issues/16 的 7 个 ＋ 表单指定用户两个 ＋ 表单指定部门两个 ＋ 岗位两个 ＝ 现读 builtinAssignmentMetas 的长度）
+// NewHandlerRegistry 构造注册中心（构造即内置通用 AssignmentHandler 与 CandidateHandler 元数据）。
 func NewHandlerRegistry() *HandlerRegistry {
 	r := &HandlerRegistry{handlers: map[string][]HandlerMeta{}}
 	r.RegisterAll(builtinAssignmentMetas())
+	r.RegisterAll(builtinCandidateMetas())
 	return r
 }
 
@@ -134,6 +134,18 @@ func builtinAssignmentMetas() []HandlerMeta {
 		{Type: "AssignmentHandler", ClassName: "com.mldong.jeeflow.interceptor.impl.FormDeptLeaderAssignmentHandler", DisplayName: "表单指定部门负责人", Order: 90},
 		{Type: "AssignmentHandler", ClassName: "com.mldong.jeeflow.interceptor.impl.FormDeptMainLeaderAssignmentHandler", DisplayName: "表单指定部门分管领导", Order: 100},
 		{Type: "AssignmentHandler", ClassName: "com.mldong.jeeflow.interceptor.impl.FormPostAssignmentHandler", DisplayName: "表单指定岗位分配参与者", Order: 110},
+	}
+}
+
+// builtinCandidateMetas 内置候选人 handler 元数据（issues/260，注册名与 Java FQCN 一致）。
+func builtinCandidateMetas() []HandlerMeta {
+	return []HandlerMeta{
+		{Type: "CandidateHandler", ClassName: "com.mldong.jeeflow.interceptor.impl.GlobalCandidateHandler", DisplayName: "指定用户和角色候选人", Order: -9999},
+		{Type: "CandidateHandler", ClassName: "com.mldong.jeeflow.interceptor.impl.PostCandidateHandler", DisplayName: "指定岗位候选人", Order: 120},
+		{Type: "CandidateHandler", ClassName: "com.mldong.jeeflow.interceptor.impl.DeptLeaderCandidateHandler", DisplayName: "指定部门负责人候选人", Order: 130},
+		{Type: "CandidateHandler", ClassName: "com.mldong.jeeflow.interceptor.impl.DeptMainLeaderCandidateHandler", DisplayName: "指定部门分管领导候选人", Order: 140},
+		{Type: "CandidateHandler", ClassName: "com.mldong.jeeflow.interceptor.impl.SameAsAssigneeCandidateHandler", DisplayName: "与下一节点办理人一致候选人", Order: 150},
+		{Type: "CandidateHandler", ClassName: "com.mldong.jeeflow.interceptor.impl.FormFieldCandidateHandler", DisplayName: "表单字段候选人", Order: 160},
 	}
 }
 

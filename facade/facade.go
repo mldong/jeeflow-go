@@ -1776,13 +1776,53 @@ func (f *Facade) candidatePage(ctx context.Context, args map[string]interface{})
 	if inst == nil {
 		return nil, errors.New("流程实例不存在")
 	}
-	// 模型候选解析：当前任务的后继任务节点的 candidateUsers / candidateGroups 配置
+
+	var nextTasks []*model.FlowNode
 	var candidates []string
 	def, _ := f.repo.FindDefineByID(ctx, inst.DefineID)
 	if def != nil {
 		var flow model.FlowModel
 		if json.Unmarshal(def.Content, &flow) == nil {
-			candidates = f.nextTaskCandidates(&flow, task.TaskName)
+			nextTasks = f.nextTaskCandidateNodes(&flow, task.TaskName)
+			// 轻量 Execution：实例变量 ← 本次请求参数（请求覆盖实例），不写仓储、不触发事件。
+			vars := make(map[string]interface{}, len(inst.Variables)+len(args))
+			for k, v := range inst.Variables {
+				vars[k] = v
+			}
+			for k, v := range args {
+				vars[k] = v
+			}
+			operator := ""
+			if v := args["operator"]; v != nil {
+				operator = fmt.Sprint(v)
+			}
+			if operator == "" {
+				operator = task.CreateUser
+			}
+			if operator == "" && len(task.ActorIDs) > 0 {
+				operator = task.ActorIDs[0]
+			}
+			if operator == "" {
+				operator = task.ActorID
+			}
+			fallback := engine.NewGlobalCandidateHandler(f.orgProv)
+			for _, node := range nextTasks {
+				var execution *engine.CandidateExecutionContext
+				if f.engine != nil {
+					execution = f.engine.CandidateContext(node, task, inst, operator, vars, &flow)
+				} else {
+					execution = &engine.CandidateExecutionContext{
+						Node: node, ProcessTask: task, ProcessInstance: inst,
+						Operator: operator, Args: vars, ProcessModel: &flow,
+					}
+				}
+				if f.engine != nil {
+					candidates = append(candidates, f.engine.ResolveCandidates(node, execution, fallback)...)
+				} else {
+					candidates = append(candidates, fallback.Handle(node)...)
+				}
+			}
+			candidates = spi.NormalizeActors(candidates...)
 		}
 	}
 	if len(candidates) > 0 {
@@ -1813,7 +1853,18 @@ func (f *Facade) candidatePage(ctx context.Context, args map[string]interface{})
 		}
 		return pageData(1, 10, len(rows), rows), nil
 	}
-	// 无模型候选 → 用户分页搜索（依赖 UserSearch 钩子）
+	// 已配置候选源但解析为空 ⇒ 空候选页，严禁回退全量用户（issues/260）。
+	configured := false
+	for _, node := range nextTasks {
+		if engine.HasCandidateSource(node) {
+			configured = true
+			break
+		}
+	}
+	if configured {
+		return pageData(1, 10, 0, []map[string]interface{}{}), nil
+	}
+	// 未配置任何候选源 → 保持既有用户分页搜索。
 	if f.userSearch == nil {
 		return nil, errors.New("未配置 UserSearch（用户搜索钩子）")
 	}
@@ -1856,50 +1907,10 @@ func candidateRow(actorID string, src map[string]interface{}) map[string]interfa
 	return row
 }
 
-// nextTaskCandidates 找当前任务节点的后继任务节点，收集 candidateUsers / candidateGroups（逗号分割）。
-// candidateGroups 按角色取人（OrgUserProvider.findByRole，v1.6.0 对齐 boot4 GlobalCandidateHandler）。
-func (f *Facade) nextTaskCandidates(flow *model.FlowModel, taskName string) []string {
-	var result []string
-	collect := func(node *model.FlowNode) {
-		// issues/177 R11：candidateUsers/candidateGroups 顶层优先、`field` 子对象兜底
-		// （旧设计器写入位置；形状对齐 engine 的 163 会签条件附带读形）
-		propStr := func(key string) string {
-			if v, ok := node.Properties[key].(string); ok && v != "" {
-				return v
-			}
-			if fld, ok := node.Properties["field"].(map[string]interface{}); ok {
-				if v, ok2 := fld[key].(string); ok2 {
-					return v
-				}
-			}
-			return ""
-		}
-		if v := propStr("candidateUsers"); v != "" {
-			for _, s := range strings.Split(v, ",") {
-				s = strings.TrimSpace(s)
-				if s != "" && !containsStr(result, s) {
-					result = append(result, s)
-				}
-			}
-		}
-		if f.orgProv != nil {
-			if v := propStr("candidateGroups"); v != "" {
-				for _, roleCode := range strings.Split(v, ",") {
-					roleCode = strings.TrimSpace(roleCode)
-					if roleCode == "" {
-						continue
-					}
-					if ids, err := f.orgProv.FindByRole(roleCode); err == nil {
-						for _, id := range ids {
-							if id != "" && !containsStr(result, id) {
-								result = append(result, id)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
+// nextTaskCandidateNodes 找当前任务节点的后继任务节点，保持既有 fork/join/decision 穿透规则。
+// 候选来源解析不在这里内联，统一交给 engine.CandidateHandler 链，避免静态与动态语义分叉。
+func (f *Facade) nextTaskCandidateNodes(flow *model.FlowModel, taskName string) []*model.FlowNode {
+	var result []*model.FlowNode
 	visited := map[string]bool{}
 	var walk func(id string)
 	walk = func(id string) {
@@ -1916,7 +1927,7 @@ func (f *Facade) nextTaskCandidates(flow *model.FlowModel, taskName string) []st
 				continue
 			}
 			if target.Type == model.TypeTask || target.Type == model.TypeCustom {
-				collect(target)
+				result = append(result, target)
 				continue
 			}
 			if target.Type == model.TypeFork || target.Type == model.TypeJoin ||

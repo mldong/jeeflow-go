@@ -391,6 +391,7 @@ func findFormPostFieldValue(vars map[string]interface{}, nodeKey string) interfa
 // RegisterBuiltinAssignments 注册内置通用参与者处理器到注册表。
 // 组织维度 handler 依赖 userProv/orgProv；纯引擎语义 handler 无需数据源。
 // postProv 为可选岗位 SPI：省略或传 nil 时两枚岗位处理器仍注册，但取人结果为空。
+// 同源候选处理类一并注册，既有装配点无需额外调用即可获得 issues/260 的运行时能力。
 func RegisterBuiltinAssignments(reg *HandlerRegistry, userProv spi.UserProvider, orgProv spi.OrgUserProvider, postProv ...spi.PostUserProvider) {
 	var provider spi.PostUserProvider
 	if len(postProv) > 0 {
@@ -410,6 +411,7 @@ func RegisterBuiltinAssignments(reg *HandlerRegistry, userProv spi.UserProvider,
 	reg.RegisterAssignment(HandlerFormDeptLeader, &FormDeptLeaderAssignmentHandler{orgBase: base})
 	reg.RegisterAssignment(HandlerFormDeptMainLeader, &FormDeptMainLeaderAssignmentHandler{orgBase: base})
 	reg.RegisterAssignment(HandlerFormPostAssignment, &FormPostAssignmentHandler{postProv: provider})
+	RegisterBuiltinCandidates(reg, orgProv, postProv...)
 }
 
 // ─── 工具 ───────────────────────────────────────────────────────────────────────
