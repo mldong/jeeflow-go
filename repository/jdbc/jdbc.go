@@ -10,6 +10,7 @@
 package jdbc
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -516,7 +517,7 @@ func (r *Repository) FindInstanceByID(ctx context.Context, id int64) (*model.Pro
 		inst.ParentID = &v
 	}
 	if len(variable) > 0 {
-		_ = json.Unmarshal(variable, &inst.Variables)
+		inst.Variables = decodeVariables(variable)
 	}
 	// issues/110：聚合水合——二次查 wf_process_task 装任务副本（含 ActorIDs），
 	// 对齐 Java findTasksByInstanceId / PHP PdoProcessRepository / C# issues/89；
@@ -570,6 +571,46 @@ type scanner interface {
 	Scan(dest ...interface{}) error
 }
 
+const maxExactJSONInteger = int64(1<<53 - 1)
+
+func decodeVariables(raw []byte) map[string]interface{} {
+	var vars map[string]interface{}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&vars) != nil {
+		return nil
+	}
+	return preserveLargeJSONNumbers(vars).(map[string]interface{})
+}
+
+func preserveLargeJSONNumbers(value interface{}) interface{} {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		for key, item := range v {
+			v[key] = preserveLargeJSONNumbers(item)
+		}
+		return v
+	case []interface{}:
+		for i, item := range v {
+			v[i] = preserveLargeJSONNumbers(item)
+		}
+		return v
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			if n > maxExactJSONInteger || n < -maxExactJSONInteger {
+				return n
+			}
+			return float64(n)
+		}
+		if n, err := v.Float64(); err == nil {
+			return n
+		}
+		return v.String()
+	default:
+		return value
+	}
+}
+
 func scanTask(row scanner) (*model.ProcessTask, error) {
 	t := &model.ProcessTask{}
 	var parentTaskID sql.NullInt64
@@ -587,7 +628,7 @@ func scanTask(row scanner) (*model.ProcessTask, error) {
 		t.ParentTaskID = &v
 	}
 	if len(variable) > 0 {
-		_ = json.Unmarshal(variable, &t.Variables)
+		t.Variables = decodeVariables(variable)
 	}
 	return t, nil
 }
@@ -990,7 +1031,7 @@ func (r *Repository) PageCcInstances(ctx context.Context, query spi.PageQuery, a
 			row.ParentID = &v
 		}
 		if len(variable) > 0 {
-			_ = json.Unmarshal(variable, &row.Variables)
+			row.Variables = decodeVariables(variable)
 		}
 		if defineVersion.Valid {
 			row.DefineVersion = int(defineVersion.Int64)
@@ -1088,7 +1129,7 @@ func (r *Repository) PageInstances(ctx context.Context, query spi.PageQuery, ope
 			row.ParentID = &v
 		}
 		if len(variable) > 0 {
-			_ = json.Unmarshal(variable, &row.Variables)
+			row.Variables = decodeVariables(variable)
 		}
 		if defVersion.Valid {
 			row.DefineVersion = int(defVersion.Int64)
@@ -1189,7 +1230,7 @@ func (r *Repository) pageTasks(ctx context.Context, query spi.PageQuery, done bo
 			row.TaskParentID = &v
 		}
 		if len(variable) > 0 {
-			_ = json.Unmarshal(variable, &row.Variables)
+			row.Variables = decodeVariables(variable)
 		}
 		if len(instVariable) > 0 {
 			row.InstanceVariable = string(instVariable)
