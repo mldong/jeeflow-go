@@ -1782,7 +1782,9 @@ func (f *Facade) candidatePage(ctx context.Context, args map[string]interface{})
 	def, _ := f.repo.FindDefineByID(ctx, inst.DefineID)
 	if def != nil {
 		var flow model.FlowModel
-		if json.Unmarshal(def.Content, &flow) == nil {
+		dec := json.NewDecoder(bytes.NewReader(def.Content))
+		dec.UseNumber()
+		if dec.Decode(&flow) == nil {
 			nextTasks = f.nextTaskCandidateNodes(&flow, task.TaskName)
 			// 轻量 Execution：实例变量 ← 本次请求参数（请求覆盖实例），不写仓储、不触发事件。
 			vars := make(map[string]interface{}, len(inst.Variables)+len(args))

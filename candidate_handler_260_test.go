@@ -525,6 +525,20 @@ func (h *candidate260PageHarness) page(t *testing.T, extra map[string]interface{
 	return ids, count
 }
 
+func TestCandidate260CandidatePagePreservesNumericIDs(t *testing.T) {
+	const deptID = "9100000000000000101"
+	content := candidate260LinearFlow(t, map[string]interface{}{
+		"candidateHandler": engine.HandlerGlobalCandidate,
+		"candidateUsers":   []interface{}{json.Number(deptID), json.Number("9100000000000000002")},
+	})
+	h := newCandidate260PageHarness(t, content, nil, nil)
+	ids, count := h.page(t, nil)
+	candidate260Eq(t, ids, []string{deptID, "9100000000000000002"})
+	if count != 2 {
+		t.Fatalf("recordCount=%d, want 2", count)
+	}
+}
+
 func TestCandidate260CandidatePageSourcesAndFallback(t *testing.T) {
 	cases := []struct {
 		name      string
