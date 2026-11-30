@@ -374,10 +374,10 @@ func TestFacadeSurrogateEffectiveWindowAndEnabled(t *testing.T) {
 	op := "winop"
 	saves := []map[string]interface{}{
 		{"operator": op, "surrogate": "sA", "processName": "winA", "startTime": "2026-08-01 00:00:00", "endTime": "2026-08-31 23:59:59", "enabled": 1}, // 在窗
-		{"operator": op, "surrogate": "sB", "processName": "winB", "startTime": "2026-09-01 00:00:00", "enabled": 1},                                          // 未到
-		{"operator": op, "surrogate": "sC", "processName": "winC", "endTime": "2026-07-31 23:59:59", "enabled": 1},                                              // 已过
-		{"operator": op, "surrogate": "sD", "processName": "winD", "enabled": 0},                                                                                // 无窗停用
-		{"operator": op, "surrogate": "sE", "processName": "winE", "enabled": 1},                                                                                // 无窗启用
+		{"operator": op, "surrogate": "sB", "processName": "winB", "startTime": "2026-09-01 00:00:00", "enabled": 1},                                   // 未到
+		{"operator": op, "surrogate": "sC", "processName": "winC", "endTime": "2026-07-31 23:59:59", "enabled": 1},                                     // 已过
+		{"operator": op, "surrogate": "sD", "processName": "winD", "enabled": 0},                                                                       // 无窗停用
+		{"operator": op, "surrogate": "sE", "processName": "winE", "enabled": 1},                                                                       // 无窗启用
 	}
 	for i, m := range saves {
 		r := f.Flow("processSurrogate/save", m)
@@ -2344,14 +2344,119 @@ func TestListByTypeProcessDefineState(t *testing.T) {
 		t.Fatalf("启用定义 processDefineState 应为 1（前端可发起）: %v", itemA["processDefineState"])
 	}
 
-	// 场景 B：upAndDown 禁用 → 定义 state=0 → 前端置灰
+	// issues/261 改判：禁用唯一启用版后「leave81」不再出现（无 state=1 定义 ⇒ 整条 item 不出口）。
+	// 旧期望原文（作废）：
+	//   itemB := listItemByType(t, f, "leave81")   // 禁用定义 item 仍在
+	//   if st, ok := itemB["processDefineState"].(int); !ok || st != 0 {
+	//       t.Fatalf("禁用定义 processDefineState 应为 0（前端置灰）: %v", itemB["processDefineState"])
+	//   }
+	// 依据：Java 参考实现 JeeflowFacade.designListByType「latest==null ⇒ continue」
+	// + spec 06-facade（processDefineId/State 出口恒非空、恒 1）；null 不再是合法出口值。
 	r = f.Flow("processDefine/upAndDown", map[string]interface{}{"id": defineID, "opType": 0})
 	if code, _ := r["code"].(int); code != 0 {
 		t.Fatalf("upAndDown failed: %v", r)
 	}
-	itemB := listItemByType(t, f, "leave81")
-	if st, ok := itemB["processDefineState"].(int); !ok || st != 0 {
-		t.Fatalf("禁用定义 processDefineState 应为 0（前端置灰）: %v", itemB["processDefineState"])
+	if _, ok := findItemByType(f, "leave81"); ok {
+		t.Fatalf("issues/261：禁用唯一启用版后 leave81 不应再出现在 listByType 出口")
+	}
+}
+
+// groupsByType：跑一次 listByType 返回出口分组 map。
+func groupsByType(f *facade.Facade) map[string]interface{} {
+	r := f.Flow("processDesign/listByType", map[string]interface{}{})
+	if code, _ := r["code"].(int); code != 0 {
+		panic(fmt.Sprintf("listByType failed: %v", r))
+	}
+	groups, _ := r["data"].(map[string]interface{})
+	return groups
+}
+
+// findItemByType：跨所有分组按 design name 找 item（找到返回 item, true）。
+func findItemByType(f *facade.Facade, name string) (map[string]interface{}, bool) {
+	groups := groupsByType(f)
+	for _, gAny := range groups {
+		items, _ := gAny.([]interface{})
+		for _, it := range items {
+			item, _ := it.(map[string]interface{})
+			if item["name"] == name {
+				return item, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// issues/261：listByType 只返回「可发起」的流程设计——补三条核心断言。
+func TestListByTypeOnlyStartable261(t *testing.T) {
+	f, _, _ := setupFacade()
+
+	// ① 从未发布（只 save 不 deploy）的设计不出现在出口，且它独占的 type 组也不出现。
+	if r := f.Flow("processDesign/save", map[string]interface{}{
+		"name": "undeploy261", "displayName": "未发布261", "type": "leave261", "operator": "user1"}); codeOf(r) != 0 {
+		t.Fatalf("save: %v", r)
+	}
+	groups := groupsByType(f)
+	if _, ok := findItemByType(f, "undeploy261"); ok {
+		t.Fatalf("issues/261 ①：未发布设计不应出现在出口")
+	}
+	if _, exists := groups["leave261"]; exists {
+		t.Fatalf("issues/261 ①：只有未发布设计的 type 组不应出现（空组不建 key）: %v", groups["leave261"])
+	}
+
+	// ② deploy 两版后禁用最新版 ⇒ 回落到更早的启用版（processDefineId=第一版、state=1）。
+	rs := f.Flow("processDesign/save", map[string]interface{}{
+		"name": "fallback261", "displayName": "回落261", "type": "approval", "operator": "user1"})
+	if codeOf(rs) != 0 {
+		t.Fatalf("save: %v", rs)
+	}
+	designID := mustI64(rs["data"].(map[string]interface{})["id"])
+	deployArgs := map[string]interface{}{
+		"processDesignId": designID, "operator": "user1",
+		"name": "fallback261", "displayName": "回落261", "type": "approval",
+		"nodes": []interface{}{}, "edges": []interface{}{}}
+	if r := f.Flow("processDesign/updateDefine", deployArgs); codeOf(r) != 0 {
+		t.Fatalf("updateDefine v1: %v", r)
+	}
+	v1ID := mustI64(f.Flow("processDesign/deploy", map[string]interface{}{"id": designID, "operator": "user1"})["data"].(map[string]interface{})["processDefineId"])
+	// 第二版：改一下 displayName 再 deploy，产生 version+1 的新启用定义。
+	v2Args := map[string]interface{}{
+		"processDesignId": designID, "operator": "user1",
+		"name": "fallback261", "displayName": "回落261-v2", "type": "approval",
+		"nodes": []interface{}{}, "edges": []interface{}{}}
+	if r := f.Flow("processDesign/updateDefine", v2Args); codeOf(r) != 0 {
+		t.Fatalf("updateDefine v2: %v", r)
+	}
+	v2ID := mustI64(f.Flow("processDesign/deploy", map[string]interface{}{"id": designID, "operator": "user1"})["data"].(map[string]interface{})["processDefineId"])
+	if v2ID == v1ID {
+		t.Fatalf("两次 deploy 应产生不同 defineId: v1=%d v2=%d", v1ID, v2ID)
+	}
+	// 最新版（v2）禁用 ⇒ 应回落到 v1（启用版），而不是把卡片藏掉。
+	if r := f.Flow("processDefine/upAndDown", map[string]interface{}{"id": v2ID, "opType": 0}); codeOf(r) != 0 {
+		t.Fatalf("upAndDown v2: %v", r)
+	}
+	item, ok := findItemByType(f, "fallback261")
+	if !ok {
+		t.Fatalf("issues/261 ②：最新禁用＋更早启用应回落到启用版，item 不应消失")
+	}
+	if mustI64(item["processDefineId"]) != v1ID {
+		t.Fatalf("issues/261 ②：回落应为第一版 %d，实得 %v", v1ID, item["processDefineId"])
+	}
+	if st, ok := item["processDefineState"].(int); !ok || st != 1 {
+		t.Fatalf("issues/261 ②：回落到的启用版 state 应为 1: %v", item["processDefineState"])
+	}
+
+	// ③ 全表不变式：出口每条 item 的 processDefineId 非空、processDefineState 恒 1。
+	for typeKey, gAny := range groupsByType(f) {
+		items, _ := gAny.([]interface{})
+		for _, it := range items {
+			item, _ := it.(map[string]interface{})
+			if item["processDefineId"] == nil {
+				t.Fatalf("issues/261 ③：组 %s 出口 processDefineId 不应为 nil: %v", typeKey, item)
+			}
+			if st, ok := item["processDefineState"].(int); !ok || st != 1 {
+				t.Fatalf("issues/261 ③：出口 processDefineState 应恒为 1，组 %s 实得 %v", typeKey, item["processDefineState"])
+			}
+		}
 	}
 }
 
@@ -2429,7 +2534,8 @@ func TestPageEnvelopeAndInstanceExt(t *testing.T) {
 // 只有 php 的 PDO 仓有内容级断言才报红）。两腿：
 // ① 任务变量只剩引擎控制键 ⇒ 任务行 ext 回退实例变量、内部键不透出；
 // ② 直返申请待办 ⇒ ext = 实例变量 + `_reapplyContext`（前端「重新提交后返回：X」的取数口），
-//   且合回不得污染同一响应里的 instanceExt。
+//
+//	且合回不得污染同一响应里的 instanceExt。
 func TestTaskRowExtFallsBackWithReapplyReservedKeys(t *testing.T) {
 	f, repo, _ := setupFacade()
 	if r := f.Flow("processDefine/deploy", map[string]interface{}{"content": string(flowContent(t, "01-simple.json"))}); r["code"].(int) != 0 {
@@ -3768,9 +3874,10 @@ func TestIssue129BlankOperatorEqualsMissingAndUser1(t *testing.T) {
 
 // TestIssue176StartAndExecuteAutoLegOperatorIsFlowAuto R10（issues/176）：门面 startAndExecute
 // 的自动办理腿以 flow.auto 执行 apply（spec 04:60-62；boot2 ProcessInstanceServiceImpl:317 同形）：
-//  ① apply 留痕行在 flow.auto 档可查（行在，不是没建行）；
-//  ② 发起人档 doneList 不再含 apply 行（doneList 过滤 t.operator ⇒ 该行 operator 列=flow.auto）；
-//  ③ AUTO 腿跳过用户注入，u_* 仍是发起人（u_userId=zhangsan）。
+//
+//	① apply 留痕行在 flow.auto 档可查（行在，不是没建行）；
+//	② 发起人档 doneList 不再含 apply 行（doneList 过滤 t.operator ⇒ 该行 operator 列=flow.auto）；
+//	③ AUTO 腿跳过用户注入，u_* 仍是发起人（u_userId=zhangsan）。
 func TestIssue176StartAndExecuteAutoLegOperatorIsFlowAuto(t *testing.T) {
 	f, repo, _ := setupFacade()
 	mustOk(t, f.Flow("processDefine/deploy", map[string]interface{}{"content": string(flowContent(t, "01-simple.json"))}))

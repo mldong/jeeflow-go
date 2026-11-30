@@ -694,6 +694,11 @@ func TestFacadeListByTypeAndTopLevelJSON(t *testing.T) {
 	if len(his1) == 0 || !strings.Contains(string(his1[0].Content), `"nodes"`) {
 		t.Fatalf("顶层 JSON 应序列化为内容快照")
 	}
+	// issues/261：listByType 只出「有启用定义」的设计——updateDefine 不落 wf_process_define，
+	// 必须先 deploy 让 name=topjson 有 state=1 定义，否则该 item（及其空组）都不出现。
+	if r := fac.Flow("processDesign/deploy", map[string]interface{}{"id": int64(1), "operator": "user1"}); codeOf(r) != 0 {
+		t.Fatalf("deploy(topjson) failed: %v", r)
+	}
 	// listByType——issue 30
 	r = fac.Flow("processDesign/listByType", map[string]interface{}{})
 	if codeOf(r) != 0 {

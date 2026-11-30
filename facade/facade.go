@@ -737,7 +737,14 @@ func (f *Facade) designRemove(ctx context.Context, args map[string]interface{}) 
 	return nil
 }
 
-// designListByType 按类型分组列出流程设计（issue 30，对齐 Java issues/28）：不依赖框架字典
+// designListByType 按类型分组列出流程设计（issue 30，对齐 Java issues/28；issues/261 只出可发起项）：
+// 不依赖框架字典——设计全量 → 每 name 取「state=1 的定义中 version 最大」的一条
+// （先过滤状态、再比版本，与内置版 ProcessDefineMapper.selectLastByName
+// `where t.name = #{name} and t.state=1 order by version desc limit 1` 同序）
+// → 无启用定义的设计整条不出现（processDefineId/processDefineState 不再是合法出口 null）
+// → 按 type 分组（组被过滤空 ⇒ 该组 key 不出现，建组排在判空之后）。
+// 出口每条 item 形如 {processDesignId, name, displayName, icon, remark,
+// processDefineId（恒非空）, processDefineState（恒 1）, jsonObject}。
 func (f *Facade) designListByType(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	ext := f.ext()
 	query := spi.PageQuery{PageNum: 1, PageSize: 10000, Conditions: parseMQuery(args)}
@@ -745,7 +752,9 @@ func (f *Facade) designListByType(ctx context.Context, args map[string]interface
 	if err != nil {
 		return nil, err
 	}
-	// 每 name 最新 define（version 最大）
+	// issues/261：每 name 最新的「启用」定义（version 最大）——先过滤 state=1、再比 version，
+	// 禁用版不参与竞选，故「最新禁用＋更早启用」回落到更早的启用版（内置版/Java 参考实现同序）。
+	// DefineRow.State 为非指针 int：0 即禁用/缺列，恒不等于 1 ⇒ 与 Java「null 或 !=1 跳过」同效。
 	defQuery := spi.PageQuery{PageNum: 1, PageSize: 10000}
 	defRows, _, err := f.repo.PageDefines(ctx, defQuery)
 	if err != nil {
@@ -753,23 +762,30 @@ func (f *Facade) designListByType(ctx context.Context, args map[string]interface
 	}
 	latestByName := map[string]*model.DefineRow{}
 	for _, r := range defRows {
+		if r.State != 1 {
+			continue
+		}
 		if prev, ok := latestByName[r.Name]; !ok || r.Version > prev.Version {
 			latestByName[r.Name] = r
 		}
 	}
 	groups := map[string][]map[string]interface{}{}
 	for _, d := range rows {
-		key := d.Type
-		item := map[string]interface{}{
-			"processDesignId": d.ID,
-			"name":            d.Name,
-			"displayName":     d.DisplayName,
-			"icon":            d.Icon,
-			"remark":          d.Remark,
+		latest, ok := latestByName[d.Name]
+		if !ok {
+			// issues/261：从未发布、或全部版本都被禁用 ⇒ 整条 item 不出现。
+			// null 不再是 processDefineId/processDefineState 的合法出口值
+			// （前端只有一道 processDefineState !== 0 过滤，挡不住 null）。
+			continue
 		}
-		if latest, ok := latestByName[d.Name]; ok {
-			item["processDefineId"] = latest.ID
-			item["processDefineState"] = latest.State
+		item := map[string]interface{}{
+			"processDesignId":    d.ID,
+			"name":               d.Name,
+			"displayName":        d.DisplayName,
+			"icon":               d.Icon,
+			"remark":             d.Remark,
+			"processDefineId":    latest.ID,
+			"processDefineState": latest.State,
 		}
 		if his, err := ext.ListDesignHis(ctx, d.ID); err == nil && len(his) > 0 {
 			var graph map[string]interface{}
@@ -777,7 +793,8 @@ func (f *Facade) designListByType(ctx context.Context, args map[string]interface
 				item["jsonObject"] = graph
 			}
 		}
-		groups[key] = append(groups[key], item)
+		// issues/261：组 key 只在该组真的落进 item 时才建——判空排在建组之前（上面 continue 已拦掉空项）。
+		groups[d.Type] = append(groups[d.Type], item)
 	}
 	return groups, nil
 }
