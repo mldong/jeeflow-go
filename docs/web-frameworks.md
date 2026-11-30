@@ -32,6 +32,12 @@
 >    统一 marshal→unmarshal（UseNumber）成通用 map 后再把超大整数转字符串
 >
 > 两个坑的处理函数见下文各框架示例（`parseBody` / `idToString` 通用，可直接复制）。
+>
+> **出口只含可发起项（issues/261）**：`processDesign/listByType` 每 name 只吐「`state=1` 的定义中
+> `version` 最大」的一条（先过滤状态、再比版本，与内置版 `ProcessDefineMapper.selectLastByName` 同序），
+> 因此 `processDefineId` 恒非空、`processDefineState` 恒为 `1`；从未发布或全部版本被禁用的设计
+> **整条 item 不出现**，某 type 被过滤空 ⇒ **该组不出现**（不会有空数组组）。
+> 过滤归引擎出口，转发层只做 `Map<type, items>` → `[{type, title, items}]` 的**形状**转换，**不得再写一遍业务过滤**。
 
 ## 2. GoFrame（参考实现）
 
